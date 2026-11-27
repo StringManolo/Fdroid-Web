@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>F-Droid Web · Test de compatibilidad</title>
+<style>
+:root{color-scheme:dark;--bg:#101713;--panel:#19231d;--line:#304137;--text:#edf5ef;--muted:#a6b8aa;--green:#78c99a;--red:#ff8585;--yellow:#f2cb75}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+main{width:min(900px,100%);margin:auto;padding:28px 18px 60px}
+h1{font-size:clamp(25px,5vw,36px);margin:0 0 5px}
+h2{font-size:18px;margin:0 0 12px}
+p{color:var(--muted);margin:5px 0 16px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:17px;margin:15px 0}
+button,.button{background:#286b45;color:white;border:0;border-radius:8px;padding:10px 14px;font:inherit;font-weight:650;cursor:pointer;text-decoration:none;display:inline-block}
+button:disabled{opacity:.5;cursor:wait}
+input{width:100%;background:#101713;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:10px;font:inherit;margin:5px 0 10px}
+.status{padding:10px 12px;border-radius:8px;background:#111a14;margin:9px 0;overflow-wrap:anywhere}
+.ok{color:var(--green)}.bad{color:var(--red)}.warn{color:var(--yellow)}
+.small{font-size:13px;color:var(--muted)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101713;padding:12px;border-radius:8px;color:#c9d8cd;max-height:300px;overflow:auto}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+a{color:var(--green)}
+#apps{display:grid;gap:8px}
+.app{border:1px solid var(--line);border-radius:8px;padding:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>F-Droid Web · Test</h1>
+<p>Prueba de CORS, índices, API, descarga de APK y SHA-256. Sin librerías ni backend.</p>
+
+<section>
+<h2>1. Acceso a los metadatos</h2>
+<div class="row"><button id="testAll">Probar conexiones</button><button id="clear">Limpiar resultados</button></div>
+<div id="connectionResults"></div>
+</section>
+
+<section>
+<h2>2. Catálogo F-Droid</h2>
+<p>Intenta cargar el índice v2 y localizar el paquete indicado.</p>
+<label for="package">Package ID</label>
+<input id="package" value="org.fdroid.fdroid" spellcheck="false">
+<div class="row"><button id="loadIndex">Cargar índice y buscar</button></div>
+<div id="indexResult" class="status">Índice todavía no cargado.</div>
+<div id="apps"></div>
+</section>
+
+<section>
+<h2>3. API por aplicación</h2>
+<p>Endpoint oficial de información por paquete.</p>
+<div class="row"><button id="testApi">Consultar API</button><a class="button" href="https://f-droid.org/api/v1/packages/org.fdroid.fdroid" target="_blank" rel="noopener">Abrir API directamente</a></div>
+<div id="apiResult" class="status">Sin probar.</div>
+<pre id="apiData" hidden></pre>
+</section>
+
+<section>
+<h2>4. Descarga y lectura de APK</h2>
+<p>El enlace directo puede funcionar aunque el navegador bloquee fetch por CORS. La lectura para SHA-256 requiere que el servidor permita CORS.</p>
+<div id="downloadResult" class="status">Primero carga el índice para obtener un APK de prueba.</div>
+<div class="row" id="downloadActions"></div>
+</section>
+
+<section>
+<h2>5. Resultado técnico</h2>
+<div id="summary" class="status">Ejecuta las pruebas para obtener un diagnóstico.</div>
+<p class="small">Esta página solo comprueba accesibilidad y hashes. No verifica las firmas criptográficas del índice ni la identidad del firmante del APK.</p>
+</section>
+</main>
+<script>
+"use strict";
+
+const REPO = "https://f-droid.org/repo";
+const INDEX_URL = REPO + "/index-v2.json";
+const API_URL = "https://f-droid.org/api/v1/packages/";
+let indexData = null;
+let selectedApk = null;
+const results = {};
+
+const $ = id => document.getElementById(id);
+function show(id, message, type="") {
+  const el = $(id);
+  el.className = "status " + type;
+  el.textContent = message;
+}
+function logConnection(name, message, type) {
+  const div = document.createElement("div");
+  div.className = "status " + type;
+  div.textContent = name + ": " + message;
+  $("connectionResults").append(div);
+}
+async function timedFetch(url, options={}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    return await fetch(url, {...options, signal:controller.signal, cache:"no-store"});
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function getPackageVersions(pkg) {
+  if (!pkg || !pkg.versions) return [];
+  return Object.entries(pkg.versions).map(([code, value]) => ({
+    code, data:value, name:value.manifest?.versionName || value.versionName || code
+  })).sort((a,b) => Number(b.code)-Number(a.code));
+}
+function getApkInfo(version) {
+  const file = version.data?.file || {};
+  const name = file.name || version.data?.apkName || "";
+  if (!name) return null;
+  return {
+    name,
+    url: REPO + "/" + name,
+    hash: file.sha256 || file.hash || "",
+    size: file.size || 0,
+    versionName: version.name,
+    versionCode: version.code
+  };
+}
+
+$("clear").onclick = () => {
+  $("connectionResults").replaceChildren();
+  $("apps").replaceChildren();
+  Object.keys(results).forEach(k => delete results[k]);
+  show("summary","Resultados limpiados.");
+};
+
+$("testAll").onclick = async () => {
+  $("connectionResults").replaceChildren();
+  $("testAll").disabled = true;
+  const checks = [
+    ["Index v2", INDEX_URL],
+    ["API de paquetes", API_URL + encodeURIComponent($("package").value.trim())],
+    ["Entry JSON", REPO + "/entry.json"]
+  ];
+  for (const [name,url] of checks) {
+    try {
+      const start = performance.now();
+      const response = await timedFetch(url);
+      const ms = Math.round(performance.now()-start);
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const text = await response.text();
+      results[name] = true;
+      logConnection(name, "OK · HTTP " + response.status + " · " + ms + " ms · " + text.length.toLocaleString() + " caracteres", "ok");
+    } catch (e) {
+      results[name] = false;
+      logConnection(name, (e.name === "AbortError" ? "Timeout" : e.message) + " (posible CORS, red o bloqueo)", "bad");
+    }
+  }
+  $("testAll").disabled = false;
+  updateSummary();
+};
+
+$("testApi").onclick = async () => {
+  show("apiResult","Consultando…","warn");
+  $("apiData").hidden = true;
+  try {
+    const id = $("package").value.trim();
+    const response = await timedFetch(API_URL + encodeURIComponent(id));
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const data = await response.json();
+    results.api = true;
+    show("apiResult","API accesible. Paquete: " + (data.packageName || id) + " · versiones: " + (data.packages?.length ?? "desconocido"),"ok");
+    $("apiData").textContent = JSON.stringify(data,null,2);
+    $("apiData").hidden = false;
+  } catch(e) {
+    results.api = false;
+    show("apiResult",e.message + " — posible CORS, error HTTP o problema de red.","bad");
+  }
+  updateSummary();
+};
+
+$("loadIndex").onclick = async () => {
+  $("loadIndex").disabled = true;
+  show("indexResult","Descargando índice v2…","warn");
+  $("apps").replaceChildren();
+  try {
+    if (!indexData) {
+      const response = await timedFetch(INDEX_URL);
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      indexData = await response.json();
+    }
+    results.index = true;
+    const id = $("package").value.trim();
+    const pkg = indexData.packages?.[id];
+    if (!pkg) throw new Error("Índice accesible, pero no se encontró el paquete " + id);
+    const versions = getPackageVersions(pkg);
+    show("indexResult","Índice cargado correctamente. Aplicación encontrada: " + (pkg.name || id) + " · " + versions.length + " versiones.","ok");
+    const title = document.createElement("h3");
+    title.textContent = pkg.name || id;
+    $("apps").append(title);
+    const desc = document.createElement("p");
+    desc.textContent = pkg.summary || pkg.description || "Sin descripción disponible en este campo.";
+    $("apps").append(desc);
+    selectedApk = null;
+    for (const version of versions.slice(0,8)) {
+      const info = getApkInfo(version);
+      const card = document.createElement("div");
+      card.className = "app";
+      const label = document.createElement("strong");
+      label.textContent = version.name + " (versionCode " + version.code + ")";
+      card.append(label);
+      if (info) {
+        const details = document.createElement("div");
+        details.className = "small";
+        details.textContent = "APK: " + info.name + " · " + (info.size ? (info.size/1048576).toFixed(2)+" MB" : "tamaño no disponible") + (info.hash ? " · SHA-256 disponible" : " · sin hash detectado");
+        card.append(details);
+        const choose = document.createElement("button");
+        choose.textContent = "Probar esta versión";
+        choose.onclick = () => selectApk(info);
+        card.append(choose);
+        if (!selectedApk) selectedApk = info;
+      } else {
+        const missing = document.createElement("div");
+        missing.className = "small warn";
+        missing.textContent = "No se pudo identificar el nombre del APK en esta versión.";
+        card.append(missing);
+      }
+      $("apps").append(card);
+    }
+    if (selectedApk) selectApk(selectedApk);
+  } catch(e) {
+    results.index = false;
+    show("indexResult",e.message + " — puede ser CORS o un cambio en el formato del índice.","bad");
+  } finally {
+    $("loadIndex").disabled = false;
+    updateSummary();
+  }
+};
+
+function selectApk(info) {
+  selectedApk = info;
+  show("downloadResult",
+    "Seleccionado: " + info.name + " · " + (info.hash ? "SHA-256 publicado: " + info.hash : "El índice no expone un hash reconocible."),
+    "ok");
+  $("downloadActions").replaceChildren();
+
+  const link = document.createElement("a");
+  link.className = "button";
+  link.href = info.url;
+  link.target = "_blank";
+  link.rel = "noopener";
+  link.textContent = "Descargar APK";
+  $("downloadActions").append(link);
+
+  const read = document.createElement("button");
+  read.textContent = "Probar fetch + SHA-256";
+  read.onclick = () => testApkFetch(info, read);
+  $("downloadActions").append(read);
+}
+
+async function testApkFetch(info, button) {
+  button.disabled = true;
+  show("downloadResult","Descargando APK mediante fetch para probar CORS y SHA-256…","warn");
+  try {
+    const response = await timedFetch(info.url);
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const blob = await response.blob();
+    const bytes = await blob.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256",bytes);
+    const hash = [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,"0")).join("");
+    const expected = (info.hash || "").toLowerCase();
+    const matches = expected ? hash === expected : null;
+    results.apkFetch = true;
+    results.hashMatch = matches;
+    show("downloadResult",
+      "Fetch OK · " + (bytes.byteLength/1048576).toFixed(2) + " MB · SHA-256: " + hash +
+      (matches === null ? " · No había hash publicado para comparar." : matches ? " · COINCIDE con el índice." : " · NO COINCIDE con el hash del índice."),
+      matches === false ? "bad" : "ok");
+  } catch(e) {
+    results.apkFetch = false;
+    show("downloadResult",e.message + " — el enlace directo podría funcionar aunque fetch esté bloqueado por CORS.","bad");
+  } finally {
+    button.disabled = false;
+    updateSummary();
+  }
+}
+
+function updateSummary() {
+  const items = Object.entries(results);
+  if (!items.length) return;
+  const good = items.filter(([,v])=>v===true).length;
+  const bad = items.filter(([,v])=>v===false).length;
+  const hash = results.hashMatch === true ? " El hash coincide." : results.hashMatch === false ? " ATENCIÓN: el hash no coincide." : "";
+  show("summary",good+" pruebas/capacidades OK · "+bad+" fallidas."+hash+" Revisa los resultados individuales para distinguir CORS de errores HTTP.","");
+}
+</script>
+</body>
+</html>
