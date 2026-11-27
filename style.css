@@ -94,3 +94,33 @@ footer strong { color:var(--text); font:600 14px "Space Grotesk"; }footer p { ma
   .app-dialog { padding:22px 17px; }.detail-head h2 { font-size:21px; }.detail-icon { width:62px; height:62px; flex-basis:62px; }
   .detail-facts { gap:8px; }.version-row { align-items:flex-start; flex-direction:column; }.version-row .btn { align-self:flex-start; }
 }
+
+
+/* Installed apps, updates and PWA controls */
+.section-view { margin-top: 1.2rem; }
+.section-heading { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin:1.5rem 0 1rem; }
+.section-heading h2 { margin:.15rem 0 .35rem; }
+.inventory-tools { display:grid; grid-template-columns:minmax(180px,1fr) repeat(2,minmax(150px,220px)); gap:.65rem; margin:1rem 0; }
+.inventory-tools input,.inventory-tools select { width:100%; min-width:0; border:1px solid var(--border); border-radius:12px; padding:.8rem .9rem; color:var(--text); background:var(--surface); }
+.summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:.7rem; margin:1rem 0 1.2rem; }
+.summary-card { display:flex; flex-direction:column; gap:.2rem; padding:1rem; border:1px solid var(--border); border-radius:14px; background:var(--surface); }
+.summary-card strong { font-size:1.45rem; }
+.summary-card span { color:var(--muted); font-size:.82rem; }
+.inventory-card { padding:1rem; }
+.inventory-card-head { display:flex; align-items:center; gap:.8rem; }
+.inventory-versions { display:flex; flex-direction:column; gap:.25rem; margin:.9rem 0; color:var(--muted); font-size:.83rem; }
+.inventory-actions { display:flex; flex-wrap:wrap; gap:.45rem; margin-bottom:.65rem; }
+.status-pill,.tab-badge { display:inline-flex; align-items:center; border-radius:999px; padding:.2rem .55rem; font-size:.72rem; font-weight:700; margin-top:.3rem; background:var(--surface-2,#e8eee9); color:var(--text); }
+.status-update { background:#fff0d6; color:#87520a; }
+.status-pending_install { background:#e8e7ff; color:#4941a1; }
+.status-unknown { background:#ececec; color:#555; }
+.tab-badge { margin:0 0 0 .25rem; padding:.12rem .42rem; background:#d66b32; color:#fff; }
+.btn.danger { color:#b43b36; border-color:#d9a09d; }
+.icon-btn.selected { color:#4cbb77; border-color:#4cbb77; }
+.hidden { display:none !important; }
+@media(max-width:680px) {
+  .section-heading { align-items:flex-start; flex-direction:column; }
+  .inventory-tools { grid-template-columns:1fr; }
+  .inventory-actions .btn { flex:1 1 auto; }
+}
+.inventory-header-actions { display:flex; flex-wrap:wrap; gap:.5rem; }

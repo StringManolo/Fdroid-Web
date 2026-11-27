@@ -1,0 +1,9 @@
+{
+  "name": "fdroid-web",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@netlify/blobs": "^9.1.0",
+    "web-push": "^3.6.7"
+  }
+}

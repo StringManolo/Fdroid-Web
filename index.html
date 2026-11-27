@@ -5,7 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#18251d">
   <title>F-Droid Web</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
+  <script defer src="config.js"></script>
+  <script defer src="push.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -16,6 +20,7 @@
     </a>
     <div class="top-actions">
       <button id="refreshBtn" class="icon-btn" title="Actualizar catálogo" aria-label="Actualizar catálogo">↻</button>
+      <button id="notificationsBtn" class="icon-btn" title="Activar notificaciones" aria-label="Activar notificaciones">♧</button>
       <button id="themeBtn" class="icon-btn" title="Cambiar tema" aria-label="Cambiar tema">◐</button>
     </div>
   </header>
@@ -50,13 +55,14 @@
       </select>
     </section>
 
-    <nav class="tabs" aria-label="Filtros">
-      <button class="tab active" data-filter="all">Todas</button>
-      <button class="tab" data-filter="installed">Mi inventario</button>
-      <button class="tab" data-filter="favorites">Favoritas</button>
-      <button class="tab" data-filter="updates">Con actualizaciones</button>
+    <nav class="tabs" aria-label="Secciones">
+      <button class="tab active" data-view="explore">Explorar</button>
+      <button class="tab" data-view="installed">Instaladas</button>
+      <button class="tab" data-view="updates">Actualizaciones <span id="updatesBadge" class="tab-badge hidden">0</span></button>
+      <button class="tab" data-view="favorites">Favoritas</button>
     </nav>
 
+    <section id="exploreView">
     <section id="catalog" class="app-grid" aria-live="polite">
       <div class="loading-card"><span class="spinner"></span><p>Cargando el catálogo de F-Droid…</p></div>
     </section>
@@ -69,6 +75,19 @@
     </div>
 
     <div class="load-more-wrap"><button id="loadMoreBtn" class="btn secondary hidden">Cargar más aplicaciones</button></div>
+    </section>
+    <section id="inventoryView" class="section-view hidden">
+      <div class="section-heading"><div><p class="eyebrow">TU DISPOSITIVO</p><h2>Aplicaciones instaladas</h2><p class="muted">Inventario local. Confirma manualmente las instalaciones.</p></div><div class="inventory-header-actions"><button id="syncBtn" class="btn secondary">Sincronizar</button><button id="deleteRemoteBtn" class="btn danger">Eliminar datos sincronizados</button></div></div>
+      <div class="inventory-tools"><input id="inventorySearch" type="search" placeholder="Buscar en el inventario…"><select id="inventoryFilter"><option value="all">Todos los estados</option><option value="installed">Instaladas</option><option value="pending_install">Pendientes de instalación</option><option value="update">Con actualización</option><option value="unknown">Desconocidas</option></select><select id="inventorySort"><option value="name">Nombre</option><option value="version">Versión</option><option value="date">Fecha</option></select></div>
+      <div id="inventorySummary" class="summary-grid"></div><div id="inventoryList" class="app-grid"></div>
+    </section>
+    <section id="updatesView" class="section-view hidden">
+      <div class="section-heading"><div><p class="eyebrow">SEGUIMIENTO DE VERSIONES</p><h2>Actualizaciones</h2><p id="lastCheckText" class="muted">Todavía no se ha comprobado.</p></div><button id="checkUpdatesBtn" class="btn primary">Comprobar actualizaciones</button></div>
+      <div id="updatesSummary" class="summary-grid"></div><div id="updatesList" class="app-grid"></div>
+    </section>
+    <section id="favoritesView" class="section-view hidden">
+      <div class="section-heading"><div><p class="eyebrow">TUS SELECCIONES</p><h2>Favoritas</h2></div></div><div id="favoritesList" class="app-grid"></div>
+    </section>
   </main>
 
   <footer>

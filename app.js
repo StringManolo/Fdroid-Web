@@ -4,6 +4,7 @@
 
   // Cambia esta URL si en el futuro renombras o sustituyes el proxy.
   const PROXY_BASE = "https://fdroidcorsproxy.netlify.app";
+  const BACKEND_BASE = (window.FDROID_CONFIG?.backendBase || PROXY_BASE).replace(/\/$/, "");
   const PROXY_ENDPOINT = `${PROXY_BASE}/.netlify/functions/fdroid`;
   const INDEX_PATH = "/repo/index-v2.json";
   const API_PATH = "/api/v1/packages/";
@@ -79,6 +80,253 @@
       });
       db.close();
     } catch { toast("No se pudo guardar en el almacenamiento local."); }
+  }
+
+
+  const VIEWS = ["explore", "installed", "updates", "favorites"];
+  let activeView = "explore";
+  let deviceAuth = null;
+
+  function randomToken() {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function getDeviceAuth() {
+    if (deviceAuth) return deviceAuth;
+    deviceAuth = await dbGet("deviceAuth", null);
+    if (!deviceAuth) {
+      deviceAuth = { deviceId: crypto.randomUUID(), deviceToken: randomToken() };
+      await dbSet("deviceAuth", deviceAuth);
+    }
+    return deviceAuth;
+  }
+
+  async function deviceRequest(body, method = "POST") {
+    const auth = await getDeviceAuth();
+    const response = await fetch(`${BACKEND_BASE}/.netlify/functions/device`, {
+      method,
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${auth.deviceToken}` },
+      body: method === "GET" ? undefined : JSON.stringify({ ...body, deviceId: auth.deviceId, create: !!body.create })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
+  }
+
+  function inventoryPayload() {
+    return Object.entries(state.inventory).map(([packageId, item]) => ({
+      packageId, name: item.name || state.byId.get(packageId)?.name || packageId,
+      versionCode: Number(item.status === "pending_install" ? (item.downloadedVersionCode ?? item.versionCode ?? 0) : (item.versionCode || 0)),
+      versionName: item.status === "pending_install" ? (item.downloadedVersionName || item.versionName || "") : (item.versionName || ""),
+      status: item.status || "unknown", lastNotifiedCode: Number(item.lastNotifiedCode || 0)
+    }));
+  }
+
+  async function syncDevice(extra = {}) {
+    const auth = await getDeviceAuth();
+    let payload = { inventory: inventoryPayload(), ...extra };
+    try {
+      await deviceRequest(payload);
+    } catch (error) {
+      if (/no autorizado|no existe|not authorized/i.test(error.message)) {
+        await dbSet("deviceAuth", null);
+        deviceAuth = { deviceId: crypto.randomUUID(), deviceToken: randomToken() };
+        await dbSet("deviceAuth", deviceAuth);
+        await deviceRequest({ ...payload, create: true });
+      } else throw error;
+    }
+    await dbSet("lastSyncAt", Date.now());
+  }
+
+  function appStateFor(id) {
+    const item = state.inventory[id];
+    if (!item) return "unknown";
+    if (item.status === "pending_install") return "pending_install";
+    const app = state.byId.get(id);
+    if (!app || !app.latestCode) return "unknown";
+    return app.latestCode > Number(item.versionCode || 0) ? "update" : "installed";
+  }
+
+  function updateCounts() {
+    const items = Object.keys(state.inventory);
+    const updates = items.filter(id => appStateFor(id) === "update").length;
+    const badge = $("updatesBadge");
+    badge.textContent = String(updates);
+    badge.classList.toggle("hidden", !updates);
+    const counts = {
+      total: items.length,
+      installed: items.filter(id => state.inventory[id].status === "installed" && appStateFor(id) !== "update").length,
+      updates,
+      pending: items.filter(id => state.inventory[id].status === "pending_install").length,
+      unknown: items.filter(id => appStateFor(id) === "unknown").length
+    };
+    const html = [
+      ["En inventario", counts.total], ["Actualizadas", counts.installed],
+      ["Con actualización", counts.updates], ["Pendientes", counts.pending], ["Sin comprobar", counts.unknown]
+    ].map(([label, value]) => `<div class="summary-card"><strong>${value}</strong><span>${label}</span></div>`).join("");
+    $("inventorySummary").innerHTML = html;
+    $("updatesSummary").innerHTML = html;
+  }
+
+  function stateLabel(id) {
+    const status = appStateFor(id);
+    return ({ installed: "Up to date", update: "Update available", pending_install: "Pending install", unknown: "Unknown" })[status];
+  }
+
+  function inventoryCard(id) {
+    const item = state.inventory[id];
+    const app = state.byId.get(id);
+    const name = item.name || app?.name || id;
+    const icon = app?.icon ? `<img src="${escapeHtml(app.icon)}" alt="" loading="lazy">` : `<span class="fallback-icon">${escapeHtml(name[0] || "?")}</span>`;
+    const latest = app?.latest;
+    const latestText = latest ? `${latest.versionName || "?"} (${latest.versionCode})` : "No disponible";
+    const currentText = `${item.versionName || "Desconocida"} (${item.versionCode || 0})`;
+    return `<article class="app-card inventory-card">
+      <div class="inventory-card-head"><span class="app-icon">${icon}</span><div class="app-info"><strong class="app-name">${escapeHtml(name)}</strong><span class="app-id">${escapeHtml(id)}</span><span class="status-pill status-${appStateFor(id)}">${stateLabel(id)}</span></div></div>
+      <div class="inventory-versions"><span>Instalada: ${escapeHtml(currentText)}</span><span>Disponible: ${escapeHtml(latestText)}</span></div>
+      <div class="inventory-actions">
+        ${item.status === "pending_install" ? `<button class="btn small primary" data-confirm-install="${escapeHtml(id)}">Confirmar instalación</button>` : `<button class="btn small secondary" data-edit-version="${escapeHtml(id)}">Editar versión</button>`}
+        ${app ? `<button class="btn small secondary" data-open="${escapeHtml(id)}">Ficha</button>` : ""}
+        ${app && appStateFor(id) === "update" && getApkUrl(app.latest) ? `<a class="btn small primary" href="${escapeHtml(getApkUrl(app.latest))}" target="_blank" rel="noopener" data-download-id="${escapeHtml(id)}" data-version-code="${escapeHtml(app.latest.versionCode)}" data-version-name="${escapeHtml(app.latest.versionName)}">Descargar actualización</a>` : ""}
+        <button class="btn small danger" data-remove-inventory="${escapeHtml(id)}">Eliminar</button>
+      </div>
+      <small class="muted">Comprobado: ${item.lastCheckedAt ? new Date(item.lastCheckedAt).toLocaleString("es-ES") : "Nunca"}</small>
+    </article>`;
+  }
+
+  function renderInventory() {
+    const query = ($("inventorySearch")?.value || "").toLocaleLowerCase("es");
+    const filter = $("inventoryFilter")?.value || "all";
+    const sort = $("inventorySort")?.value || "name";
+    let ids = Object.keys(state.inventory).filter(id => {
+      const item = state.inventory[id], app = state.byId.get(id);
+      if (query && !`${id} ${item.name || ""} ${app?.name || ""}`.toLocaleLowerCase("es").includes(query)) return false;
+      const status = appStateFor(id);
+      if (filter === "update") return status === "update";
+      if (filter !== "all" && item.status !== filter && status !== filter) return false;
+      return true;
+    });
+    ids.sort((a,b) => sort === "version" ? Number(state.inventory[b].versionCode || 0) - Number(state.inventory[a].versionCode || 0) : sort === "date" ? Number(state.inventory[b].downloadedAt || state.inventory[b].markedAt || 0) - Number(state.inventory[a].downloadedAt || state.inventory[a].markedAt || 0) : (state.inventory[a].name || a).localeCompare(state.inventory[b].name || b, "es"));
+    $("inventoryList").innerHTML = ids.map(inventoryCard).join("") || '<div class="empty-state"><h2>Inventario vacío</h2><p>Añade aplicaciones desde sus fichas o descargando un APK.</p></div>';
+    updateCounts();
+  }
+
+  function renderUpdates() {
+    const ids = Object.keys(state.inventory).filter(id => appStateFor(id) === "update");
+    $("updatesList").innerHTML = ids.map(inventoryCard).join("") || '<div class="empty-state"><h2>No hay actualizaciones pendientes</h2><p>Tu inventario no tiene actualizaciones detectadas.</p></div>';
+    const checked = awaitableLastCheck();
+    $("lastCheckText").textContent = checked ? `Última comprobación: ${new Date(checked).toLocaleString("es-ES")}` : "Todavía no se ha comprobado.";
+    updateCounts();
+  }
+  function awaitableLastCheck() { return state.lastCheckAt || 0; }
+
+  function renderFavorites() {
+    const ids = [...state.favorites].filter(id => state.byId.has(id));
+    $("favoritesList").innerHTML = ids.map(id => appCard(state.byId.get(id))).join("") || '<div class="empty-state"><h2>No tienes favoritas</h2><p>Marca aplicaciones con la estrella para guardarlas aquí.</p></div>';
+  }
+
+  function showView(view) {
+    activeView = view;
+    VIEWS.forEach(name => {
+      const section = name === "explore" ? $("exploreView") : $(`${name === "installed" ? "inventory" : name}View`);
+      if (section) section.classList.toggle("hidden", name !== view);
+    });
+    document.querySelectorAll(".tab[data-view]").forEach(tab => tab.classList.toggle("active", tab.dataset.view === view));
+    $("searchInput").closest(".toolbar").classList.toggle("hidden", view !== "explore");
+    if (view === "installed") renderInventory();
+    if (view === "updates") renderUpdates();
+    if (view === "favorites") renderFavorites();
+  }
+
+  async function deleteRemoteDevice() {
+    if (!confirm("Se eliminarán del servidor el inventario sincronizado y la suscripción Push de este dispositivo. El inventario local se conservará. ¿Continuar?")) return;
+    try {
+      await window.FDroidPush.disable().catch(() => {});
+      await deviceRequest({ deleteDevice: true });
+      await dbSet("deviceAuth", null);
+      deviceAuth = null;
+      localStorage.removeItem("fdroid-push-enabled");
+      $("notificationsBtn").classList.remove("selected");
+      toast("Datos sincronizados eliminados del servidor.");
+    } catch (error) { toast(`No se pudieron eliminar los datos: ${error.message}`); }
+  }
+
+  async function checkUpdates(force = false) {
+    if (!state.packages.length) return toast("El catálogo todavía no está disponible.");
+    const now = Date.now();
+    const last = await dbGet("lastCheckAt", 0);
+    if (!force && last && now - last < 30 * 60 * 1000) { toast("La comprobación es reciente."); return; }
+    $("checkUpdatesBtn").disabled = true;
+    setStatus("Comprobando versiones del inventario…", "loading");
+    try {
+      if (force) await loadCatalog(true);
+      for (const [id, item] of Object.entries(state.inventory)) {
+        const app = state.byId.get(id);
+        item.lastCheckedAt = now;
+        item.latestVersionCode = app?.latestCode || 0;
+        item.latestVersionName = app?.latestName || "";
+        item.status = item.status || "unknown";
+      }
+      state.lastCheckAt = now;
+      await dbSet("inventory", state.inventory);
+      await dbSet("lastCheckAt", now);
+      await syncDevice().catch(() => {});
+      setStatus("Comprobación completada con el catálogo disponible.", "ok");
+      renderInventory(); renderUpdates();
+      toast("Comprobación de versiones completada.");
+    } catch (error) {
+      setStatus("No se pudo completar la comprobación.", "warn");
+      toast(error.message);
+    } finally { $("checkUpdatesBtn").disabled = false; }
+  }
+
+  async function confirmInstall(id) {
+    const item = state.inventory[id];
+    if (!item) return;
+    item.status = "installed";
+    item.versionCode = Number(item.downloadedVersionCode ?? item.versionCode ?? 0);
+    item.versionName = item.downloadedVersionName ?? item.versionName ?? "";
+    item.installedAt = Date.now();
+    await dbSet("inventory", state.inventory);
+    await syncDevice().catch(() => {});
+    renderInventory(); renderUpdates();
+    toast("Instalación confirmada por el usuario.");
+  }
+
+  async function removeInventory(id) {
+    delete state.inventory[id];
+    await dbSet("inventory", state.inventory);
+    await syncDevice().catch(() => {});
+    renderInventory(); renderUpdates(); applyFilters();
+    toast("Aplicación eliminada del inventario.");
+  }
+
+  async function editVersion(id) {
+    const item = state.inventory[id];
+    if (!item) return;
+    const code = prompt("Introduce el versionCode instalado:", String(item.versionCode || 0));
+    if (code === null) return;
+    const parsed = Number(code);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) return toast("versionCode no válido.");
+    const name = prompt("Introduce el versionName instalado:", item.versionName || "");
+    if (name === null) return;
+    item.versionCode = parsed; item.versionName = name.slice(0, 80); item.status = "installed"; item.manualAt = Date.now();
+    await dbSet("inventory", state.inventory); await syncDevice().catch(() => {});
+    renderInventory(); renderUpdates();
+  }
+
+  window.FDroidDevice = { sync: syncDevice };
+
+  async function recordPendingDownload(id, version) {
+    const app = state.byId.get(id);
+    if (!app || !version) return;
+    const old = state.inventory[id] || {};
+    state.inventory[id] = { ...old, name: app.name, status: "pending_install", downloadedVersionCode: Number(version.versionCode || 0), downloadedVersionName: version.versionName || "", downloadedAt: Date.now(), lastCheckedAt: old.lastCheckedAt || 0 };
+    await dbSet("inventory", state.inventory);
+    await syncDevice().catch(() => {});
+    renderInventory(); renderUpdates();
+    toast("Descarga iniciada: registrada como pendiente de instalación.");
   }
 
   function text(value) {
@@ -241,11 +489,8 @@
     const q = state.query.toLocaleLowerCase("es");
     let list = state.packages.filter(app => {
       if (state.filter === "favorites" && !state.favorites.has(app.id)) return false;
-      if (state.filter === "installed" && state.inventory[app.id]?.status !== "installed") return false;
-      if (state.filter === "updates") {
-        const item = state.inventory[app.id];
-        if (!item || item.status !== "installed" || Number(item.versionCode || 0) >= app.latestCode) return false;
-      }
+      if (state.filter === "installed" && !state.inventory[app.id]) return false;
+      if (state.filter === "updates" && appStateFor(app.id) !== "update") return false;
       if (!q) return true;
       return [app.name, app.id, app.summary, app.author, app.license, ...(app.categories || [])]
         .join(" ").toLocaleLowerCase("es").includes(q);
@@ -280,7 +525,7 @@
       const url = getApkUrl(v);
       return `<div class="version-row">
         <div><strong>${escapeHtml(v.versionName || "Versión desconocida")}</strong><small>Code ${escapeHtml(v.versionCode || "—")} · ${escapeHtml(v.apkName || "APK no indicado")}</small></div>
-        ${url ? `<a class="btn small" href="${escapeHtml(url)}" target="_blank" rel="noopener" download>Descargar APK ↗</a>` : '<span class="muted">Sin APK</span>'}
+        ${url ? `<a class="btn small" href="${escapeHtml(url)}" target="_blank" rel="noopener" data-download-id="${escapeHtml(app.id)}" data-version-code="${escapeHtml(v.versionCode)}" data-version-name="${escapeHtml(v.versionName)}">Descargar APK ↗</a>` : '<span class="muted">Sin APK</span>'}
       </div>`;
     }).join("");
 
@@ -293,7 +538,7 @@
       <div class="detail-actions">
         <button class="btn primary" data-inventory="${escapeHtml(app.id)}">${installed?.status === "installed" ? "Quitar del inventario" : "Marcar como instalada"}</button>
         <button class="btn secondary" data-favorite="${escapeHtml(app.id)}">${state.favorites.has(app.id) ? "★ Favorita" : "☆ Añadir a favoritas"}</button>
-        ${latest && getApkUrl(latest) ? `<a class="btn secondary" href="${escapeHtml(getApkUrl(latest))}" target="_blank" rel="noopener">Descargar última versión ↗</a>` : ""}
+        ${latest && getApkUrl(latest) ? `<a class="btn secondary" href="${escapeHtml(getApkUrl(latest))}" target="_blank" rel="noopener" data-download-id="${escapeHtml(app.id)}" data-version-code="${escapeHtml(latest.versionCode)}" data-version-name="${escapeHtml(latest.versionName)}">Descargar última versión ↗</a>` : ""}
       </div>
       <div class="detail-facts">
         <div><small>Versión actual</small><strong>${escapeHtml(app.latestName || "Desconocida")}</strong></div>
@@ -373,6 +618,7 @@
     else state.favorites.add(id);
     await dbSet("favorites", [...state.favorites]);
     applyFilters();
+    if (activeView === "favorites") renderFavorites();
     if (el.dialog.open && state.byId.has(id)) openDetails(id);
   }
 
@@ -387,12 +633,15 @@
         status: "installed",
         versionCode: app?.latestCode || 0,
         versionName: app?.latestName || "",
+        name: app?.name || id,
         markedAt: Date.now()
       };
       toast("Aplicación añadida al inventario virtual.");
     }
     await dbSet("inventory", state.inventory);
+    await syncDevice().catch(() => {});
     applyFilters();
+    renderInventory(); renderUpdates();
     if (el.dialog.open && state.byId.has(id)) openDetails(id);
   }
 
@@ -400,6 +649,20 @@
     const open = event.target.closest("[data-open]");
     const fav = event.target.closest("[data-favorite]");
     const inv = event.target.closest("[data-inventory]");
+    const download = event.target.closest("[data-download-id]");
+    const confirm = event.target.closest("[data-confirm-install]");
+    const remove = event.target.closest("[data-remove-inventory]");
+    const edit = event.target.closest("[data-edit-version]");
+    if (download) {
+      const apkUrl = new URL(download.href);
+      fetch(proxyUrl(apkUrl.pathname), { method: "HEAD" }).then(response => {
+        if (response.ok) recordPendingDownload(download.dataset.downloadId, { versionCode: download.dataset.versionCode, versionName: download.dataset.versionName });
+        else toast("No se pudo verificar el APK; no se añadió al inventario.");
+      }).catch(() => toast("No se pudo verificar la descarga; no se añadió al inventario."));
+    }
+    if (confirm) confirmInstall(confirm.dataset.confirmInstall);
+    if (remove) removeInventory(remove.dataset.removeInventory);
+    if (edit) editVersion(edit.dataset.editVersion);
     if (open) openDetails(open.dataset.open);
     if (fav) await toggleFavorite(fav.dataset.favorite);
     if (inv) await toggleInventory(inv.dataset.inventory);
@@ -427,16 +690,37 @@
     state.sort = el.sort.value;
     applyFilters();
   });
-  document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t === tab));
-    state.filter = tab.dataset.filter;
-    applyFilters();
+  document.querySelectorAll(".tab[data-view]").forEach(tab => tab.addEventListener("click", () => {
+    showView(tab.dataset.view);
   }));
+  $("inventorySearch").addEventListener("input", renderInventory);
+  $("inventoryFilter").addEventListener("change", renderInventory);
+  $("inventorySort").addEventListener("change", renderInventory);
+  $("deleteRemoteBtn").addEventListener("click", deleteRemoteDevice);
+  $("syncBtn").addEventListener("click", async () => {
+    try { await syncDevice(); toast("Inventario sincronizado."); }
+    catch (error) { toast(`No se pudo sincronizar: ${error.message}`); }
+  });
+  $("checkUpdatesBtn").addEventListener("click", () => checkUpdates(true));
+  $("notificationsBtn").addEventListener("click", async () => {
+    try {
+      if (localStorage.getItem("fdroid-push-enabled") === "1") {
+        await window.FDroidPush.disable();
+        $("notificationsBtn").classList.remove("selected");
+        toast("Notificaciones desactivadas.");
+      } else {
+        await window.FDroidPush.enable(inventoryPayload());
+        $("notificationsBtn").classList.add("selected");
+        toast("Notificaciones Push activadas.");
+      }
+    } catch (error) { toast(error.message); }
+  });
   $("themeBtn").addEventListener("click", () => {
     const dark = document.documentElement.dataset.theme !== "light";
     document.documentElement.dataset.theme = dark ? "light" : "dark";
     localStorage.setItem("fdroid-theme", dark ? "light" : "dark");
   });
+  window.addEventListener("online", () => syncDevice().then(() => toast("Inventario sincronizado.")).catch(() => {}));
   document.addEventListener("keydown", event => {
     if (event.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) {
       event.preventDefault();
@@ -450,7 +734,17 @@
     if (savedTheme) document.documentElement.dataset.theme = savedTheme;
     state.favorites = new Set(await dbGet("favorites", []));
     state.inventory = await dbGet("inventory", {});
+    state.lastCheckAt = await dbGet("lastCheckAt", 0);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").then(() => {
+        if (localStorage.getItem("fdroid-push-enabled") === "1") $("notificationsBtn").classList.add("selected");
+      }).catch(error => console.warn("Service Worker no disponible:", error));
+    }
     await loadCatalog();
+    renderInventory(); renderUpdates(); renderFavorites();
+    if (navigator.onLine) syncDevice().catch(error => console.warn("Sincronización aplazada:", error));
+    const packageId = new URLSearchParams(location.search).get("package");
+    if (packageId) setTimeout(() => openDetails(packageId), 500);
   }
 
   init();
