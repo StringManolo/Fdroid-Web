@@ -92,45 +92,83 @@
   }
 
   function localized(value) {
-    if (!value) return "";
-    if (typeof value === "string") return value;
-    return value.es || value.en || value[Object.keys(value)[0]] || "";
+    if (value == null) return "";
+    if (typeof value === "string" || typeof value === "number") return String(value);
+    if (Array.isArray(value)) return value.length ? localized(value[0]) : "";
+    if (typeof value === "object") {
+      // F-Droid index-v2 usa códigos BCP-47 (p. ej. en-US), no sólo "en"/"es".
+      const preferred = ["es", "es-ES", "en", "en-US"];
+      for (const key of preferred) {
+        if (value[key] != null) {
+          const result = localized(value[key]);
+          if (result) return result;
+        }
+      }
+      for (const item of Object.values(value)) {
+        const result = localized(item);
+        if (result) return result;
+      }
+    }
+    return "";
+  }
+
+  function metadataOf(pkg) {
+    return pkg?.metadata || pkg || {};
   }
 
   function getAppName(pkg, id) {
-    return localized(pkg.name) || id;
+    const meta = metadataOf(pkg);
+    return localized(meta.name) || id;
   }
 
   function getSummary(pkg) {
-    return cleanHtml(localized(pkg.summary) || localized(pkg.description)).replace(/\s+/g, " ").trim();
+    const meta = metadataOf(pkg);
+    return cleanHtml(localized(meta.summary) || localized(meta.description)).replace(/\s+/g, " ").trim();
   }
 
   function getIcon(pkg) {
-    const icons = pkg.icon || {};
-    const candidates = Object.values(icons);
-    const icon = candidates.find(v => typeof v === "string") || candidates[0];
-    if (!icon) return "";
-    if (/^https?:\/\//i.test(icon)) return icon;
-    return `https://f-droid.org/repo/${String(icon).replace(/^\/+/, "")}`;
-  }
-
-  function getCurrentVersion(pkg) {
-    const versions = pkg.versions || {};
-    const entries = Object.entries(versions).map(([hash, v]) => ({ hash, ...v }));
-    entries.sort((a, b) => Number(b.versionCode || 0) - Number(a.versionCode || 0));
-    return entries[0] || null;
+    const meta = metadataOf(pkg);
+    const icon = meta.icon;
+    let path = "";
+    if (typeof icon === "string") path = icon;
+    else if (icon && typeof icon === "object") {
+      // En index-v2 el icono suele ser un objeto con name/sha256/size.
+      path = icon.name || icon.path || "";
+      if (!path) {
+        const first = Object.values(icon).find(v => typeof v === "string");
+        path = first || "";
+      }
+    }
+    if (!path) return "";
+    if (/^https?:\/\//i.test(path)) return path;
+    return `https://f-droid.org/repo/${String(path).replace(/^\/+/, "")}`;
   }
 
   function getVersions(pkg) {
-    const versions = pkg.versions || {};
-    return Object.entries(versions)
-      .map(([hash, v]) => ({ hash, ...v }))
-      .sort((a, b) => Number(b.versionCode || 0) - Number(a.versionCode || 0));
+    const versions = pkg?.versions || {};
+    return Object.entries(versions).map(([key, value]) => {
+      const manifest = value?.manifest || {};
+      const file = value?.file || {};
+      return {
+        key,
+        ...value,
+        versionName: manifest.versionName ?? value.versionName ?? "",
+        versionCode: manifest.versionCode ?? value.versionCode ?? (Number(key) || 0),
+        apkName: file.name ?? value.apkName ?? value.apkname ?? value.apk ?? "",
+        sha256: file.sha256 ?? value.sha256 ?? "",
+        size: file.size ?? value.size ?? 0,
+        added: value.added ?? 0
+      };
+    }).sort((a, b) => Number(b.versionCode || 0) - Number(a.versionCode || 0));
+  }
+
+  function getCurrentVersion(pkg) {
+    return getVersions(pkg)[0] || null;
   }
 
   function getApkUrl(version) {
     if (!version) return "";
-    const path = version.apkName || version.apkname || version.apk;
+    const path = version.apkName || version.apkname || version.apk || version.file?.name;
     if (!path) return "";
     if (/^https?:\/\//i.test(path)) return path;
     return `https://f-droid.org/repo/${String(path).replace(/^\/+/, "")}`;
@@ -139,6 +177,7 @@
   function normalizeIndex(index) {
     const packages = index.packages || {};
     return Object.entries(packages).map(([id, pkg]) => {
+      const meta = metadataOf(pkg);
       const latest = getCurrentVersion(pkg);
       return {
         id,
@@ -146,13 +185,13 @@
         name: getAppName(pkg, id),
         summary: getSummary(pkg),
         icon: getIcon(pkg),
-        author: localized(pkg.authorName) || localized(pkg.author) || "",
-        license: text(pkg.license),
-        categories: Array.isArray(pkg.categories) ? pkg.categories : [],
-        source: text(pkg.sourceName || pkg.sourceCode),
-        web: text(pkg.webSite || pkg.website),
-        added: Number(pkg.added || 0),
-        lastUpdated: Number(pkg.lastUpdated || 0),
+        author: localized(meta.authorName) || localized(meta.author) || "",
+        license: text(localized(meta.license)),
+        categories: Array.isArray(meta.categories) ? meta.categories : [],
+        source: text(meta.sourceName || meta.sourceCode),
+        web: text(meta.webSite || meta.website),
+        added: Number(meta.added || 0),
+        lastUpdated: Number(meta.lastUpdated || meta.lastUpdatedDate || 0),
         latest,
         latestCode: Number(latest?.versionCode || 0),
         latestName: text(latest?.versionName || "")
