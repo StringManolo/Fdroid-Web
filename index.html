@@ -1,127 +1,86 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>F-Droid Proxy Test</title>
-<style>
-body {
-  background: #101713;
-  color: #eee;
-  font: 15px system-ui;
-  max-width: 800px;
-  margin: 30px auto;
-  padding: 15px;
-}
-button {
-  padding: 10px 15px;
-  margin: 5px;
-  cursor: pointer;
-}
-pre {
-  background: #202a23;
-  padding: 15px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18251d">
+  <title>F-Droid Web</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
 </head>
 <body>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="F-Droid Web, inicio">
+      <span class="brand-mark">F</span>
+      <span><strong>F-Droid</strong><small>WEB CLIENT</small></span>
+    </a>
+    <div class="top-actions">
+      <button id="refreshBtn" class="icon-btn" title="Actualizar catálogo" aria-label="Actualizar catálogo">↻</button>
+      <button id="themeBtn" class="icon-btn" title="Cambiar tema" aria-label="Cambiar tema">◐</button>
+    </div>
+  </header>
 
-<h1>F-Droid Proxy Test</h1>
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">CATÁLOGO LIBRE Y DE CÓDIGO ABIERTO</p>
+        <h1>Descubre aplicaciones<br><span>para Android.</span></h1>
+        <p class="hero-copy">Explora el catálogo de F-Droid, consulta versiones y descarga APKs directamente desde sus repositorios.</p>
+      </div>
+      <div class="hero-art" aria-hidden="true"><div class="orb">F</div><span class="orbit orbit-one"></span><span class="orbit orbit-two"></span></div>
+    </section>
 
-<label>URL de Netlify:</label>
-<input id="proxy" style="width:100%;padding:10px"
-placeholder="https://tu-proyecto.netlify.app">
+    <section class="status-row" aria-live="polite">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">Preparando catálogo…</span>
+      <span class="status-spacer"></span>
+      <span id="appCount" class="muted"></span>
+    </section>
 
-<br><br>
+    <section class="toolbar">
+      <label class="search-wrap">
+        <span aria-hidden="true">⌕</span>
+        <input id="searchInput" type="search" placeholder="Buscar aplicaciones, paquetes o descripciones…" autocomplete="off">
+        <kbd>/</kbd>
+      </label>
+      <select id="sortSelect" aria-label="Ordenar aplicaciones">
+        <option value="name">Nombre (A–Z)</option>
+        <option value="updated">Actualizadas recientemente</option>
+        <option value="package">Nombre del paquete</option>
+      </select>
+    </section>
 
-<button onclick="testAPI()">Test API</button>
-<button onclick="testIndex()">Test Index v2</button>
-<button onclick="testOptions()">Test OPTIONS</button>
+    <nav class="tabs" aria-label="Filtros">
+      <button class="tab active" data-filter="all">Todas</button>
+      <button class="tab" data-filter="installed">Mi inventario</button>
+      <button class="tab" data-filter="favorites">Favoritas</button>
+      <button class="tab" data-filter="updates">Con actualizaciones</button>
+    </nav>
 
-<pre id="output">Esperando pruebas...</pre>
+    <section id="catalog" class="app-grid" aria-live="polite">
+      <div class="loading-card"><span class="spinner"></span><p>Cargando el catálogo de F-Droid…</p></div>
+    </section>
 
-<script>
-const output = document.getElementById("output");
+    <div id="emptyState" class="empty-state hidden">
+      <div class="empty-icon">⌕</div>
+      <h2>No hay resultados</h2>
+      <p>Prueba con otro término o cambia el filtro.</p>
+      <button id="clearSearch" class="btn secondary">Limpiar búsqueda</button>
+    </div>
 
-function log(text) {
-  output.textContent += "\n" + text;
-}
+    <div class="load-more-wrap"><button id="loadMoreBtn" class="btn secondary hidden">Cargar más aplicaciones</button></div>
+  </main>
 
-function proxyURL(path) {
-  const base = document.getElementById("proxy").value.trim()
-    .replace(/\/+$/, "");
+  <footer>
+    <div><strong>F-Droid Web</strong><p>Cliente web independiente. No está afiliado oficialmente al proyecto F-Droid.</p></div>
+    <div class="footer-links"><a href="https://f-droid.org/" target="_blank" rel="noopener">F-Droid</a><a href="https://gitlab.com/fdroid/fdroiddata" target="_blank" rel="noopener">fdroiddata</a></div>
+  </footer>
 
-  if (!base) throw new Error("Introduce la URL de Netlify");
+  <dialog id="appDialog" class="app-dialog">
+    <button id="closeDialog" class="dialog-close" aria-label="Cerrar">×</button>
+    <div id="dialogContent"></div>
+  </dialog>
 
-  return base + "/.netlify/functions/fdroid?path=" +
-    encodeURIComponent(path);
-}
-
-async function testAPI() {
-  output.textContent = "Probando API...\n";
-
-  try {
-    const response = await fetch(
-      proxyURL("/api/v1/packages/org.fdroid.fdroid")
-    );
-
-    log("HTTP: " + response.status);
-    log("CORS: " + response.headers.get("access-control-allow-origin"));
-
-    const data = await response.json();
-
-    log("Paquete: " + data.packageName);
-    log("Respuesta JSON: OK");
-    log(JSON.stringify(data).slice(0, 1000));
-
-  } catch (error) {
-    log("ERROR: " + error.message);
-  }
-}
-
-async function testIndex() {
-  output.textContent = "Probando índice v2...\n";
-
-  try {
-    const response = await fetch(
-      proxyURL("/repo/index-v2.json")
-    );
-
-    log("HTTP: " + response.status);
-    log("Content-Type: " + response.headers.get("content-type"));
-
-    const data = await response.json();
-
-    log("Aplicaciones: " + Object.keys(data.packages || {}).length);
-    log("Índice JSON: OK");
-
-  } catch (error) {
-    log("ERROR: " + error.message);
-  }
-}
-
-async function testOptions() {
-  output.textContent = "Probando OPTIONS...\n";
-
-  try {
-    const response = await fetch(
-      proxyURL("/api/v1/packages/org.fdroid.fdroid"),
-      { method: "OPTIONS" }
-    );
-
-    log("HTTP: " + response.status);
-    log("Allow-Origin: " +
-      response.headers.get("access-control-allow-origin"));
-    log("Allow-Methods: " +
-      response.headers.get("access-control-allow-methods"));
-
-  } catch (error) {
-    log("ERROR: " + error.message);
-  }
-}
-</script>
-
+  <div id="toast" class="toast" role="status"></div>
 </body>
 </html>
